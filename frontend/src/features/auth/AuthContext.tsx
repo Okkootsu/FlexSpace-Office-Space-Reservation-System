@@ -2,7 +2,7 @@
 
 import React, { createContext, useContext, useEffect, useState } from "react";
 import { User, LoginPayload, RegisterPayload } from "./types";
-import { tokenStorage } from "./token-storage";
+import { AUTH_CHANGE_EVENT, tokenStorage } from "./token-storage";
 import { authApi } from "./api";
 
 interface AuthContextType {
@@ -21,13 +21,110 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [isLoading, setIsLoading] = useState(true);
 
   useEffect(() => {
-    // Client-side oturum kontrolü
-    const storedUser = tokenStorage.getUser();
-    if (storedUser && tokenStorage.isAuthenticated()) {
-      setUser(storedUser);
-    }
-    setIsLoading(false);
+    let cancelled = false;
+
+    const validateSession = async () => {
+      try {
+        const storedUser = tokenStorage.getUser();
+        if (storedUser && tokenStorage.isAccessTokenValid()) {
+          if (!cancelled) {
+            setUser(storedUser);
+          }
+          return;
+        }
+
+        const refreshToken = tokenStorage.getRefreshToken();
+        if (refreshToken && !tokenStorage.isRefreshTokenExpired()) {
+          try {
+            const authData = await authApi.refreshToken(refreshToken);
+            if (!cancelled) {
+              setUser({
+                id: authData.userId,
+                fullName: authData.fullName,
+                email: authData.email,
+                role: authData.role,
+              });
+            }
+            return;
+          } catch {
+            tokenStorage.clearAuthSession();
+            if (!cancelled) {
+              setUser(null);
+            }
+            return;
+          }
+        }
+
+        if (storedUser || tokenStorage.getAccessToken() || refreshToken) {
+          tokenStorage.clearAuthSession();
+        }
+        if (!cancelled) {
+          setUser(null);
+        }
+      } finally {
+        if (!cancelled) {
+          setIsLoading(false);
+        }
+      }
+    };
+
+    const syncFromStorage = () => {
+      if (tokenStorage.isAccessTokenValid()) {
+        setUser(tokenStorage.getUser());
+      } else {
+        setUser(null);
+      }
+    };
+
+    void validateSession();
+
+    window.addEventListener(AUTH_CHANGE_EVENT, syncFromStorage);
+    window.addEventListener("storage", syncFromStorage);
+
+    return () => {
+      cancelled = true;
+      window.removeEventListener(AUTH_CHANGE_EVENT, syncFromStorage);
+      window.removeEventListener("storage", syncFromStorage);
+    };
   }, []);
+
+  useEffect(() => {
+    if (!user) return;
+
+    const expiryMs = tokenStorage.getAccessTokenExpiryMs();
+    if (expiryMs === null) {
+      tokenStorage.clearAuthSession();
+      setUser(null);
+      return;
+    }
+
+    const delay = Math.min(Math.max(expiryMs - Date.now(), 0), 2_147_483_647);
+
+    const timerId = window.setTimeout(async () => {
+      const refreshToken = tokenStorage.getRefreshToken();
+      if (refreshToken && !tokenStorage.isRefreshTokenExpired()) {
+        try {
+          const authData = await authApi.refreshToken(refreshToken);
+          setUser({
+            id: authData.userId,
+            fullName: authData.fullName,
+            email: authData.email,
+            role: authData.role,
+          });
+          return;
+        } catch {
+          // Refresh token geçersizse oturumu temizle
+        }
+      }
+
+      tokenStorage.clearAuthSession();
+      setUser(null);
+    }, delay);
+
+    return () => {
+      window.clearTimeout(timerId);
+    };
+  }, [user]);
 
   const login = async (payload: LoginPayload) => {
     const authData = await authApi.login(payload);
@@ -58,7 +155,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     <AuthContext.Provider
       value={{
         user,
-        isAuthenticated: !!user,
+        isAuthenticated: !!user && tokenStorage.isAccessTokenValid(),
         isLoading,
         login,
         register,
