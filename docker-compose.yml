@@ -1,0 +1,86 @@
+services:
+  db:
+    image: postgres:17-alpine
+    container_name: flexspace-db
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-flexspace_db}
+      POSTGRES_USER: ${POSTGRES_USER:-flexspace_user}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-flexspace_dev_password}
+    ports:
+      - "${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -p 5432 -U ${POSTGRES_USER:-flexspace_user} -d ${POSTGRES_DB:-flexspace_db}"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+      start_period: 10s
+    restart: unless-stopped
+    networks:
+      - flexspace-network
+
+  migrator:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+      target: migrator
+    container_name: flexspace-migrator
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      ConnectionStrings__DefaultConnection: "Host=db;Port=5432;Database=${POSTGRES_DB:-flexspace_db};Username=${POSTGRES_USER:-flexspace_user};Password=${POSTGRES_PASSWORD:-flexspace_dev_password}"
+    restart: "no"
+    networks:
+      - flexspace-network
+
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+      target: final
+    container_name: flexspace-backend
+    depends_on:
+      db:
+        condition: service_healthy
+      migrator:
+        condition: service_completed_successfully
+    ports:
+      - "${BACKEND_PORT:-5292}:8080"
+    environment:
+      ASPNETCORE_ENVIRONMENT: ${ASPNETCORE_ENVIRONMENT:-Development}
+      ConnectionStrings__DefaultConnection: "Host=db;Port=5432;Database=${POSTGRES_DB:-flexspace_db};Username=${POSTGRES_USER:-flexspace_user};Password=${POSTGRES_PASSWORD:-flexspace_dev_password}"
+      Jwt__SecretKey: ${JWT_SECRET_KEY:-SuperSecretKeyForFlexSpaceDevelopmentJWTToken123456!}
+      Jwt__Issuer: ${JWT_ISSUER:-FlexSpace.WebApi}
+      Jwt__Audience: ${JWT_AUDIENCE:-FlexSpace.Client}
+      Jwt__AccessTokenExpirationMinutes: ${JWT_ACCESS_TOKEN_EXPIRATION_MINUTES:-60}
+      Jwt__RefreshTokenExpirationDays: ${JWT_REFRESH_TOKEN_EXPIRATION_DAYS:-7}
+    restart: unless-stopped
+    networks:
+      - flexspace-network
+
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+      args:
+        NEXT_PUBLIC_API_BASE_URL: ${NEXT_PUBLIC_API_BASE_URL:-http://localhost:5292/api}
+    container_name: flexspace-frontend
+    depends_on:
+      - backend
+    ports:
+      - "${FRONTEND_PORT:-3000}:3000"
+    environment:
+      INTERNAL_API_BASE_URL: http://backend:8080/api
+      NEXT_PUBLIC_API_BASE_URL: ${NEXT_PUBLIC_API_BASE_URL:-http://localhost:5292/api}
+    restart: unless-stopped
+    networks:
+      - flexspace-network
+
+volumes:
+  postgres_data:
+
+networks:
+  flexspace-network:
+    driver: bridge
