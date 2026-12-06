@@ -1,7 +1,10 @@
 import { tokenStorage } from "@/features/auth/token-storage";
 import { AuthResponse } from "@/features/auth/types";
 
-const BASE_URL = process.env.NEXT_PUBLIC_API_BASE_URL || "http://localhost:5000/api";
+const BASE_URL =
+  typeof window === "undefined"
+    ? process.env.INTERNAL_API_BASE_URL || process.env.NEXT_PUBLIC_API_BASE_URL || "http://localhost:5000/api"
+    : process.env.NEXT_PUBLIC_API_BASE_URL || "http://localhost:5000/api";
 
 export interface ApiErrorResponse {
   title?: string;
